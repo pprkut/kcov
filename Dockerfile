@@ -29,6 +29,7 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends --no-install-suggests \
         binutils-dev \
         build-essential \
+        ca-certificates \
         cmake \
         git \
         libcurl4-openssl-dev \
@@ -51,7 +52,7 @@ RUN set -eux; \
     if [ "${BUILD_OS}" = "alpine" ]; then \
         export PATH="$PATH:/usr/lib/ninja-build/bin/"; \
     fi; \
-    cmake -G 'Ninja' ..; \
+    cmake -G 'Ninja' -DKCOV_TREE_SITTER=BUNDLED ..; \
     cmake --build .; \
     cmake --build . --target install;
 

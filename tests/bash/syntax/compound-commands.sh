@@ -68,3 +68,34 @@ subshell_fn
 
 if true; then echo inline-if; fi
 [[ $i -eq 0 ]] && echo done
+
+# Redirections of compound commands in functions are expanded at the line
+# where the function body starts
+redirect_fn()
+{
+  local line
+  while read -r line; do
+    echo "$line"
+  done <<< "$(echo herestring)"
+  for line in 1; do
+    echo "$line"
+  done > "$(echo /dev/null)"
+}
+redirect_fn
+redirect_loop_fn() {
+  local i line
+  for i in 1; do
+    while read -r line; do
+      echo "$i $line"
+    done <<< "$(echo in-for)"
+  done
+  case x in
+    x)
+      while read -r line; do :; done <<< "$(echo in-case)"
+      ;;
+  esac
+}
+redirect_loop_fn
+for i in 1; do
+  while read -r line; do :; done <<< "$(echo top-level-for)"
+done

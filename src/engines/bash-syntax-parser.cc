@@ -153,6 +153,7 @@ namespace
 			const Substitution *substitution = nullptr;
 			bool inHeredoc = false;
 			bool inBacktick = false;
+			unsigned int executingLine = 0; // bash's line number while executing this, if known
 		};
 
 		// Emulates the newlines bash 5.2 print_cmd.c emits for a $(...)
@@ -970,6 +971,19 @@ namespace
 				return;
 			}
 
+			if (is(node, "function_definition"))
+			{
+				TSNode body = ts_node_child_by_field_name(node, "body", 4);
+
+				if (!ts_node_is_null(body))
+					childCtx.executingLine = startLine(body);
+			}
+			else if (isOneOf(node, { "for_statement", "c_style_for_statement", "case_statement" }) &&
+					childCtx.haveEnclosing)
+			{
+				childCtx.executingLine = childCtx.enclosingLine;
+			}
+
 			if (is(node, "heredoc_body"))
 				childCtx.inHeredoc = true;
 
@@ -994,7 +1008,23 @@ namespace
 
 			uint32_t count = ts_node_child_count(node);
 
-			if (ts_node_is_null(body) || !isTraced(body, "redirected_statement"))
+			if ((ts_node_is_null(body) || !isTraced(body, "redirected_statement")) && ctx.executingLine)
+			{
+				/*
+				 * Redirections of compound commands are expanded at bash's
+				 * current line number, which for/select/case set to their
+				 * line, and functions to the line where their body starts.
+				 * E.g.,
+				 *
+				 *   f() {
+				 *     while read -r line; do ...; done <<< "$(cmd)"
+				 *
+				 * reports cmd on the first line.
+				 */
+				redirectCtx.haveEnclosing = true;
+				redirectCtx.enclosingLine = ctx.executingLine;
+			}
+			else if (ts_node_is_null(body) || !isTraced(body, "redirected_statement"))
 			{
 				// E.g., "done < <(cmd)": bash uses the line of the redirection
 				for (uint32_t i = 0; i < count; i++)

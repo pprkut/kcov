@@ -16,6 +16,13 @@ if (NOT KCOV_STATIC_BUILD)
     find_package (CURL REQUIRED)
 endif (NOT KCOV_STATIC_BUILD)
 
+include (TreeSitter)
+
+set (BASH_SYNTAX_PARSER_SRCS engines/dummy-bash-syntax-parser.cc)
+if (KCOV_TREE_SITTER_FOUND)
+	set (BASH_SYNTAX_PARSER_SRCS engines/bash-syntax-parser.cc)
+endif ()
+
 if (CMAKE_SYSTEM_NAME STREQUAL FreeBSD)
 set (DL_LIBRARY "")
 else (CMAKE_SYSTEM_NAME STREQUAL FreeBSD)
@@ -196,6 +203,7 @@ set (${KCOV}_SRCS
     configuration.cc
     engine-factory.cc
     engines/bash-engine.cc
+    ${BASH_SYNTAX_PARSER_SRCS}
     engines/system-mode-engine.cc
     engines/system-mode-file-format.cc
     engines/python-engine.cc
@@ -434,6 +442,7 @@ if (LIBELF_FOUND)
 		${DWARFUTILS_LIBRARIES}
 		"${M_LIBRARY}"
 		${ZLIB_LIBRARIES}
+		${KCOV_TREE_SITTER_LIBRARIES}
 	)
 	install (TARGETS ${KCOV} DESTINATION "${KCOV_INSTALL_BINDIR}")
 endif (LIBELF_FOUND)

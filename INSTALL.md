@@ -112,6 +112,37 @@ More advanced example:
 For further information refer to cmake documentation:
     http://www.cmake.org/cmake/help/cmake-2-8-docs.html.
 
+Parsing bash scripts with tree-sitter
+-------------------------------------
+
+kcov uses [tree-sitter](https://tree-sitter.github.io) and its
+[bash grammar](https://github.com/tree-sitter/tree-sitter-bash) to find the
+executable lines in bash scripts. The -DKCOV_TREE_SITTER=<mode> option selects
+where these come from:
+
+* `AUTO` (default): use the system libraries (`tree-sitter` and
+  `tree-sitter-bash`, found with pkg-config) if both are available and
+  compatible, otherwise fetch pinned versions with git and link them
+  statically. If that fails too, kcov is built without tree-sitter.
+* `SYSTEM`: require the system libraries.
+* `BUNDLED`: require the pinned versions.
+* `OFF`: don't use tree-sitter.
+
+Without tree-sitter, kcov uses its older, line-based bash parser, which more
+often gets confused by heredocs, quotes and multi-line commands. It can also
+be selected at run time with `--configure=bash-use-legacy-parser=1`.
+
+To use the pinned versions without network access, point cmake at checkouts
+of them (the versions are listed in `cmake/TreeSitter.cmake`):
+
+```sh
+    cmake \
+      -DKCOV_TREE_SITTER=BUNDLED \
+      -DKCOV_TREE_SITTER_SOURCE_DIR=/path/to/tree-sitter \
+      -DKCOV_TREE_SITTER_BASH_SOURCE_DIR=/path/to/tree-sitter-bash \
+      ..
+```
+
 
 Troubleshooting
 ===============

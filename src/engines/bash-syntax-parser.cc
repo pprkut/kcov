@@ -5,16 +5,22 @@
  * kcov gets coverage from bash via $LINENO (PS4/xtrace or a DEBUG trap), so
  * what matters is not where a command starts, but which line bash reports
  * for it. The rules below were derived from bash's parser and verified
- * against bash 4.4, 5.0, 5.1 and 5.2:
+ * against bash 4.2, 4.4, 5.0, 5.1, 5.2 and 5.3:
  *
  * - A simple command starting with a word (echo, [, local, ...) is reported
  *   on the line where the token *after* the first word ends, since the
  *   parser needs one token of lookahead (e.g., to check for "name ()").
+ *   From bash 5.3, it is reported on the line of the first word.
  * - A simple command starting with an assignment is reported on the line
  *   where that assignment ends.
  * - [[ ... ]] and (( ... )) are reported on the line where they end.
- * - for/select/case are reported where the token after the keyword ends,
- *   and for (( ... )) on its first line.
+ * - for/select/case are reported where the token after the keyword ends
+ *   (from bash 5.3: on the line of the keyword), and for (( ... )) on its
+ *   first line.
+ * - Substitutions in redirections of compound commands (done <<< "$(cmd)")
+ *   are reported at bash's current line number: the line of the innermost
+ *   for/select/case being executed, else the line recorded for the function
+ *   body, else (at the top level) the last line of the complete command.
  * - Commands inside command substitutions are reported relative to the
  *   line of the command containing the substitution. Up to bash 5.1, the
  *   offset is the line within the substitution text (with backslash-newline
@@ -32,6 +38,8 @@
 #include <algorithm>
 #include <set>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 extern "C" const TSLanguage *tree_sitter_bash(void);
 
@@ -73,16 +81,41 @@ namespace
 		return (uintptr_t) node.id;
 	}
 
-	// Named children which are statements, i.e., not comments
-	std::vector<TSNode> statementChildren(TSNode node)
+	// All children of a node. ts_node_child() is linear in the index, so
+	// iterating with it is quadratic for nodes with many children.
+	std::vector<TSNode> children(TSNode node)
 	{
 		std::vector<TSNode> out;
 		uint32_t count = ts_node_child_count(node);
 
-		for (uint32_t i = 0; i < count; i++)
+		out.reserve(count);
+		if (count <= 8)
 		{
-			TSNode child = ts_node_child(node, i);
+			for (uint32_t i = 0; i < count; i++)
+				out.push_back(ts_node_child(node, i));
+			return out;
+		}
 
+		TSTreeCursor cursor = ts_tree_cursor_new(node);
+		if (ts_tree_cursor_goto_first_child(&cursor))
+		{
+			do
+			{
+				out.push_back(ts_tree_cursor_current_node(&cursor));
+			} while (ts_tree_cursor_goto_next_sibling(&cursor));
+		}
+		ts_tree_cursor_delete(&cursor);
+
+		return out;
+	}
+
+	// Named children which are statements, i.e., not comments
+	std::vector<TSNode> statementChildren(TSNode node)
+	{
+		std::vector<TSNode> out;
+
+		for (TSNode child : children(node))
+		{
 			if (ts_node_is_named(child) && !is(child, "comment"))
 				out.push_back(child);
 		}
@@ -94,7 +127,7 @@ namespace
 	{
 	public:
 		LineFinder(const std::string &source, unsigned int bashVersion) :
-				m_source(source), m_bashVersion(bashVersion)
+				m_source(source), m_bashVersion(bashVersion), m_depth(0), m_tooDeep(false)
 		{
 			m_lineStarts.push_back(0);
 			for (size_t i = 0; i < m_source.size(); i++)
@@ -131,12 +164,36 @@ namespace
 			ts_tree_delete(tree);
 			ts_parser_delete(parser);
 
+			if (m_tooDeep)
+				return false;
+
 			out.assign(m_lines.begin(), m_lines.end());
 
 			return true;
 		}
 
 	private:
+		// The tree is walked recursively. Give up on scripts nested so deeply
+		// (e.g., "a && a && ..." with thousands of commands) that the stack
+		// could overflow.
+		enum { MAX_DEPTH = 500 };
+
+		struct DepthGuard
+		{
+			DepthGuard(LineFinder &finder) : m_finder(finder)
+			{
+				if (++m_finder.m_depth > MAX_DEPTH)
+					m_finder.m_tooDeep = true;
+			}
+
+			~DepthGuard()
+			{
+				m_finder.m_depth--;
+			}
+
+			LineFinder &m_finder;
+		};
+
 		// A command or process substitution, and how its lines map to reported ones
 		struct Substitution
 		{
@@ -154,6 +211,7 @@ namespace
 			bool inHeredoc = false;
 			bool inBacktick = false;
 			unsigned int executingLine = 0; // bash's line number while executing this, if known
+			unsigned int topLevelEnd = 0;   // Last line of the top-level command this is part of
 		};
 
 		// Emulates the newlines bash 5.2 print_cmd.c emits for a $(...)
@@ -270,13 +328,10 @@ namespace
 			void printBetween(TSNode node, const char *startKeyword, std::initializer_list<const char *> endTypes)
 			{
 				std::vector<TSNode> statements;
-				uint32_t count = ts_node_child_count(node);
 				bool started = startKeyword == nullptr;
 
-				for (uint32_t i = 0; i < count; i++)
+				for (TSNode child : children(node))
 				{
-					TSNode child = ts_node_child(node, i);
-
 					if (!started)
 					{
 						started = is(child, startKeyword);
@@ -370,6 +425,11 @@ namespace
 
 			void printStatement(TSNode node)
 			{
+				DepthGuard guard(m_finder);
+
+				if (m_finder.m_tooDeep)
+					return;
+
 				if (is(node, "redirected_statement"))
 				{
 					printRedirected(node);
@@ -458,6 +518,9 @@ namespace
 					record(node);
 					m_line += m_finder.headerNewlines(node, nullptr);
 
+					// Bash 5.3 prints the first pattern after "in"
+					bool sameLine = m_finder.m_bashVersion >= 503;
+
 					uint32_t count = ts_node_child_count(node);
 					for (uint32_t i = 0; i < count; i++)
 					{
@@ -465,7 +528,8 @@ namespace
 
 						if (!is(item, "case_item"))
 							continue;
-						m_line += 2; // "\npattern)\n"
+						m_line += sameLine ? 1 : 2; // "\npattern)\n"
+						sameLine = false;
 						printBetween(item, ")", { ";;", ";&", ";;&" });
 						flushHeredocs();
 						m_line += 1; // "\n;;"
@@ -549,8 +613,53 @@ namespace
 			return false;
 		}
 
+		// Byte ranges where a backslash-newline is literal: single quotes,
+		// heredocs and comments
+		void findLiteralRanges(std::vector<std::pair<uint32_t, uint32_t>> &ranges)
+		{
+			TSTreeCursor cursor = ts_tree_cursor_new(m_root);
+			bool descend = true;
+
+			while (true)
+			{
+				TSNode node = ts_tree_cursor_current_node(&cursor);
+
+				if (descend && isOneOf(node, { "raw_string", "heredoc_body", "comment" }))
+				{
+					ranges.push_back(std::make_pair(ts_node_start_byte(node), ts_node_end_byte(node)));
+					descend = false;
+				}
+
+				if (descend && ts_tree_cursor_goto_first_child(&cursor))
+					continue;
+				descend = true;
+				if (ts_tree_cursor_goto_next_sibling(&cursor))
+					continue;
+
+				// Up to the next ancestor with a sibling
+				bool found = false;
+				while (ts_tree_cursor_goto_parent(&cursor))
+				{
+					if (ts_tree_cursor_goto_next_sibling(&cursor))
+					{
+						found = true;
+						break;
+					}
+				}
+				if (!found)
+					break;
+			}
+			ts_tree_cursor_delete(&cursor);
+		}
+
 		void findLineContinuations()
 		{
+			std::vector<std::pair<uint32_t, uint32_t>> literal;
+			size_t range = 0;
+
+			// In document order, and not overlapping
+			findLiteralRanges(literal);
+
 			for (size_t i = 0; i + 1 < m_source.size(); i++)
 			{
 				if (m_source[i] != '\\' || m_source[i + 1] != '\n')
@@ -563,21 +672,12 @@ namespace
 				if (backslashes % 2 == 0)
 					continue;
 
-				// Literal in single quotes, quoted heredocs and comments
-				bool literal = false;
-				TSNode node = ts_node_descendant_for_byte_range(m_root, (uint32_t) i, (uint32_t) i + 1);
-				while (!ts_node_is_null(node))
-				{
-					if (isOneOf(node, { "raw_string", "heredoc_body", "comment" }))
-					{
-						literal = true;
-						break;
-					}
-					node = ts_node_parent(node);
-				}
+				while (range < literal.size() && literal[range].second <= i)
+					range++;
+				if (range < literal.size() && literal[range].first <= i)
+					continue;
 
-				if (!literal)
-					m_continuations.push_back((uint32_t) i);
+				m_continuations.push_back((uint32_t) i);
 			}
 		}
 
@@ -603,31 +703,34 @@ namespace
 			return (uint32_t) m_lineStarts[line - 1];
 		}
 
-		// The line where the token starting at byte offset ends
-		unsigned int tokenEndLine(uint32_t offset)
+		// The line where the word of a command, starting at byte offset, ends
+		unsigned int wordEndLine(TSNode command, uint32_t offset, unsigned int line)
 		{
-			TSNode node = ts_node_descendant_for_byte_range(m_root, offset, offset + 1);
+			uint32_t count = ts_node_child_count(command);
 
-			while (true)
+			for (uint32_t i = 0; i < count; i++)
 			{
-				TSNode parent = ts_node_parent(node);
+				TSNode child = ts_node_child(command, i);
 
-				if (ts_node_is_null(parent) || ts_node_start_byte(parent) != offset)
+				if (ts_node_start_byte(child) == offset)
+					return endLine(child);
+				if (ts_node_start_byte(child) > offset)
 					break;
-				if (isTraced(parent, "") || isOneOf(parent, { "redirected_statement", "list", "pipeline",
-						"negated_command", "program" }))
-					break;
-				node = parent;
 			}
 
-			return endLine(node);
+			// Not part of the command, e.g., a keyword
+			return line;
 		}
 
 		// The line bash is at after reading the token following a word
-		unsigned int lineAfterLookahead(TSNode word)
+		unsigned int lineAfterLookahead(TSNode command, TSNode word)
 		{
 			uint32_t i = ts_node_end_byte(word);
 			unsigned int line = endLine(word);
+
+			// Bash 5.3 records the line when it has read the word itself
+			if (m_bashVersion >= 503)
+				return line;
 
 			while (i < m_source.size())
 			{
@@ -651,7 +754,7 @@ namespace
 			if (i >= m_source.size() || strchr("\n#;&|)<>`", m_source[i]))
 				return line;
 
-			return tokenEndLine(i);
+			return wordEndLine(command, (uint32_t) i, line);
 		}
 
 		// The line bash reports for a command, as if it was at the top level
@@ -670,13 +773,13 @@ namespace
 			{
 				if (isOneOf(first, { "variable_assignment", "variable_assignments" }))
 					return endLine(first);
-				return lineAfterLookahead(first);
+				return lineAfterLookahead(node, first);
 			}
 			if (is(node, "test_command"))
 			{
 				if (is(first, "[["))
 					return endLine(node);
-				return lineAfterLookahead(first);
+				return lineAfterLookahead(node, first);
 			}
 			if (is(node, "compound_statement")) // (( ... ))
 				return endLine(node);
@@ -685,12 +788,17 @@ namespace
 
 			// declaration_command, unset_command, for_statement, case_statement:
 			// a keyword first
-			return lineAfterLookahead(first);
+			return lineAfterLookahead(node, first);
 		}
 
 		// Newlines in the words of a node, as printed by bash 5.2 print_cmd.c
 		unsigned int wordNewlines(TSNode node)
 		{
+			DepthGuard guard(*this);
+
+			if (m_tooDeep)
+				return 0;
+
 			if (isOneOf(node, { "heredoc_redirect", "heredoc_body" }))
 				return 0;
 
@@ -754,6 +862,16 @@ namespace
 			return out;
 		}
 
+		// Newlines in the word after the first one of a command, which
+		// bash < 5.3 reads before it records the line of the command
+		unsigned int lookaheadNewlines(TSNode command)
+		{
+			if (m_bashVersion >= 503 || ts_node_child_count(command) < 2)
+				return 0;
+
+			return wordNewlines(ts_node_child(command, 1));
+		}
+
 		// Like ownLine(), but relative to the command start in regenerated text
 		unsigned int printedOffsetInCommand(TSNode node)
 		{
@@ -771,28 +889,16 @@ namespace
 				if (isOneOf(first, { "variable_assignment", "variable_assignments" }))
 					return wordNewlines(first);
 
-				TSNode next = ts_node_next_sibling(first);
-				return wordNewlines(first) + (ts_node_is_null(next) ? 0 : wordNewlines(next));
+				return wordNewlines(first) + lookaheadNewlines(node);
 			}
 			if (is(node, "test_command") || is(node, "compound_statement"))
 			{
 				if (is(first, "["))
-				{
-					TSNode next = ts_node_next_sibling(first);
-					return ts_node_is_null(next) ? 0 : wordNewlines(next);
-				}
+					return lookaheadNewlines(node);
 				return wordNewlines(node);
 			}
-			if (is(node, "case_statement"))
-			{
-				TSNode next = ts_node_next_sibling(first);
-				return ts_node_is_null(next) ? 0 : wordNewlines(next);
-			}
-			if (isOneOf(node, { "declaration_command", "unset_command" }))
-			{
-				TSNode next = ts_node_next_sibling(first);
-				return ts_node_is_null(next) ? 0 : wordNewlines(next);
-			}
+			if (isOneOf(node, { "case_statement", "declaration_command", "unset_command" }))
+				return lookaheadNewlines(node);
 
 			return 0;
 		}
@@ -828,11 +934,33 @@ namespace
 
 		void visitChildren(TSNode node, const Context &ctx)
 		{
-			uint32_t count = ts_node_child_count(node);
+			std::vector<TSNode> nodes = children(node);
 			const char *type = ts_node_type(node);
 
-			for (uint32_t i = 0; i < count; i++)
-				visit(ts_node_child(node, i), ctx, type);
+			if (!is(node, "program"))
+			{
+				for (TSNode child : nodes)
+					visit(child, ctx, type);
+				return;
+			}
+
+			// Bash reads complete commands up to a newline before executing
+			// them, so "a; b" on one line are read together
+			std::vector<unsigned int> ends(nodes.size());
+			for (size_t i = nodes.size(); i-- > 0;)
+			{
+				ends[i] = endLine(nodes[i]);
+				if (i + 1 < nodes.size() && !newlineBetween(nodes[i], nodes[i + 1]))
+					ends[i] = ends[i + 1];
+			}
+
+			for (size_t i = 0; i < nodes.size(); i++)
+			{
+				Context childCtx = ctx;
+
+				childCtx.topLevelEnd = ends[i];
+				visit(nodes[i], childCtx, type);
+			}
 		}
 
 		// Is there a newline (not a line continuation) between two nodes?
@@ -858,20 +986,34 @@ namespace
 		 *   echo hello
 		 *
 		 * as a single command, with a and b set for echo. For bash, these are
-		 * two commands. Return the child indices where such commands start.
+		 * two commands. The same happens for assignments with a redirection,
+		 * where also an operator is not understood:
+		 *
+		 *   a=$(cmd) 2>/dev/null && echo hello
+		 *
+		 * Return the child indices where such commands start.
 		 */
 		std::vector<uint32_t> commandSplits(TSNode command)
 		{
 			std::vector<uint32_t> out;
 			uint32_t count = ts_node_child_count(command);
+			bool haveAssignment = false;
 
 			for (uint32_t i = 1; i < count; i++)
 			{
 				TSNode prev = ts_node_child(command, i - 1);
+				TSNode cur = ts_node_child(command, i);
 
-				if (!isOneOf(prev, { "variable_assignment", "variable_assignments" }))
+				if (isOneOf(prev, { "variable_assignment", "variable_assignments" }))
+					haveAssignment = true;
+				else if (!isOneOf(prev, { "file_redirect", "herestring_redirect", "heredoc_redirect", "ERROR" }))
 					break;
-				if (newlineBetween(prev, ts_node_child(command, i)))
+
+				if (!haveAssignment)
+					continue;
+
+				// The operator tree-sitter didn't expect ends the command
+				if (is(prev, "ERROR") || (!is(cur, "ERROR") && newlineBetween(prev, cur)))
 					out.push_back(i);
 			}
 
@@ -889,7 +1031,7 @@ namespace
 				uint32_t last = segment < splits.size() ? splits[segment] : count;
 				TSNode head = ts_node_child(node, first);
 				unsigned int own = isOneOf(head, { "variable_assignment", "variable_assignments" })
-						? endLine(head) : lineAfterLookahead(head);
+						? endLine(head) : lineAfterLookahead(node, head);
 				Context childCtx = ctx;
 
 				childCtx.haveEnclosing = true;
@@ -922,7 +1064,11 @@ namespace
 
 		void visit(TSNode node, const Context &ctx, const char *parentType)
 		{
+			DepthGuard guard(*this);
 			Context childCtx = ctx;
+
+			if (m_tooDeep)
+				return;
 
 			if (is(node, "command"))
 			{
@@ -975,12 +1121,14 @@ namespace
 			{
 				TSNode body = ts_node_child_by_field_name(node, "body", 4);
 
+				// The line bash records for the body: where a { ... } starts,
+				// but where a ( ... ) ends
 				if (!ts_node_is_null(body))
-					childCtx.executingLine = startLine(body);
+					childCtx.executingLine = is(body, "subshell") ? endLine(body) : startLine(body);
 			}
-			else if (isOneOf(node, { "for_statement", "c_style_for_statement", "case_statement" }) &&
-					childCtx.haveEnclosing)
+			else if (isOneOf(node, { "for_statement", "case_statement" }) && childCtx.haveEnclosing)
 			{
+				// Not for (( ... )), which restores the line number for its body
 				childCtx.executingLine = childCtx.enclosingLine;
 			}
 
@@ -1013,7 +1161,7 @@ namespace
 				/*
 				 * Redirections of compound commands are expanded at bash's
 				 * current line number, which for/select/case set to their
-				 * line, and functions to the line where their body starts.
+				 * line, and functions to the line recorded for their body.
 				 * E.g.,
 				 *
 				 *   f() {
@@ -1024,19 +1172,13 @@ namespace
 				redirectCtx.haveEnclosing = true;
 				redirectCtx.enclosingLine = ctx.executingLine;
 			}
-			else if (ts_node_is_null(body) || !isTraced(body, "redirected_statement"))
+			else if ((ts_node_is_null(body) || !isTraced(body, "redirected_statement")) && ctx.topLevelEnd)
 			{
-				// E.g., "done < <(cmd)": bash uses the line of the redirection
-				for (uint32_t i = 0; i < count; i++)
-				{
-					TSNode child = ts_node_child(node, i);
-
-					if (ts_node_eq(child, body) || !ts_node_is_named(child))
-						continue;
-
-					redirectCtx.haveEnclosing = true;
-					redirectCtx.enclosingLine = is(child, "heredoc_redirect") ? startLine(child) : endLine(child);
-				}
+				// At the top level, the current line number is where bash
+				// stopped reading: the end of the complete command, e.g., the
+				// "fi" of an if this is in
+				redirectCtx.haveEnclosing = true;
+				redirectCtx.enclosingLine = ctx.topLevelEnd;
 			}
 
 			for (uint32_t i = 0; i < count; i++)
@@ -1056,6 +1198,8 @@ namespace
 		std::vector<size_t> m_lineStarts;
 		std::vector<uint32_t> m_continuations;
 		std::set<unsigned int> m_lines;
+		unsigned int m_depth;
+		bool m_tooDeep;
 
 		// bash >= 5.2: line of a command within the regenerated text of its $(...)
 		std::unordered_map<uintptr_t, unsigned int> m_printedLine;

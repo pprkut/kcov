@@ -94,9 +94,22 @@ class BashSyntaxBase(libkcov.TestCase):
 
         self.fail("%s not in the kcov report" % name)
 
+    def bashVersion(self):
+        out = subprocess.run(
+            [bash_command(), "-c", 'echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"'],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        ).stdout.split()
+
+        return (int(out[0]), int(out[1])) if len(out) == 2 else (0, 0)
+
     def checkScript(self, script):
         if not self.haveSyntaxParser():
             self.skipTest("kcov was built without tree-sitter")
+        # E.g., the bash 3.2 of macOS: no BASH_XTRACEFD for the reference, and
+        # it can't parse some of the scripts
+        if self.bashVersion() < (4, 2):
+            self.skipTest("needs bash 4.2 or later")
 
         path = os.path.abspath(self.sources + "/tests/bash/syntax/" + script)
 
@@ -129,3 +142,8 @@ class bash_syntax_compound_commands(BashSyntaxBase):
 class bash_syntax_substitutions(BashSyntaxBase):
     def runTest(self):
         self.checkScript("substitutions.sh")
+
+
+class bash_syntax_corner_cases(BashSyntaxBase):
+    def runTest(self):
+        self.checkScript("corner-cases.sh")

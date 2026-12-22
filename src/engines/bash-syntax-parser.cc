@@ -750,6 +750,10 @@ namespace
 		{
 			unsigned int line = startLine(node);
 
+			// Bash 5.3 records the line of the keyword, others that of the ((
+			if (m_bashVersion < 503 && ts_node_child_count(node) > 1)
+				line = startLine(ts_node_child(node, 1));
+
 			for (TSNode child : children(node))
 			{
 				// Not (yet) parsed when bash reads the loop

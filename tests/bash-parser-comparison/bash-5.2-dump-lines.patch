@@ -1,0 +1,42 @@
+--- a/eval.c
++++ b/eval.c
+@@ -51,6 +51,31 @@
+ static void send_pwd_to_eterm PARAMS((void));
+ static sighandler alrm_catcher PARAMS((int));
+ 
++
++static void kcov_dump (COMMAND *c)
++{
++  PATTERN_LIST *p;
++  if (c == 0) return;
++#define KP(l) fprintf (stdout, "%d\n", (l))
++  switch (c->type)
++    {
++    case cm_simple: KP (c->value.Simple->line); break;
++    case cm_for: KP (c->value.For->line); kcov_dump (c->value.For->action); break;
++    case cm_arith_for: KP (c->value.ArithFor->line); kcov_dump (c->value.ArithFor->action); break;
++    case cm_select: KP (c->value.Select->line); kcov_dump (c->value.Select->action); break;
++    case cm_case: KP (c->value.Case->line); for (p = c->value.Case->clauses; p; p = p->next) kcov_dump (p->action); break;
++    case cm_while: case cm_until: kcov_dump (c->value.While->test); kcov_dump (c->value.While->action); break;
++    case cm_if: kcov_dump (c->value.If->test); kcov_dump (c->value.If->true_case); kcov_dump (c->value.If->false_case); break;
++    case cm_connection: kcov_dump (c->value.Connection->first); kcov_dump (c->value.Connection->second); break;
++    case cm_function_def: kcov_dump (c->value.Function_def->command); break;
++    case cm_arith: KP (c->value.Arith->line); break;
++    case cm_cond: KP (c->value.Cond->line); break;
++    case cm_group: kcov_dump (c->value.Group->command); break;
++    case cm_subshell: kcov_dump (c->value.Subshell->command); break;
++    case cm_coproc: kcov_dump (c->value.Coproc->command); break;
++    }
++}
++
+ /* Read and execute commands until EOF is reached.  This assumes that
+    the input source has already been initialized. */
+ int
+@@ -141,6 +166,7 @@
+ 	  if (interactive_shell == 0 && read_but_dont_execute)
+ 	    {
+ 	      set_exit_status (last_command_exit_value);
++	      kcov_dump (global_command);
+ 	      dispose_command (global_command);
+ 	      global_command = (COMMAND *)NULL;
+ 	    }

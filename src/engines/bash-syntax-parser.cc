@@ -219,7 +219,7 @@ namespace
 		{
 		public:
 			PrintedLineCounter(LineFinder &finder) :
-					m_finder(finder), m_line(0), m_connection(0), m_functionDef(0)
+					m_finder(finder), m_line(0), m_connection(0), m_functionDef(0), m_arithmeticFor(0)
 			{
 			}
 
@@ -453,9 +453,11 @@ namespace
 				}
 				else if (is(node, "c_style_for_statement"))
 				{
-					record(node);
+					// See arithmeticForLine()
+					m_arithmeticFor = m_line;
 					m_line += 2;
 					printBody(ts_node_child_by_field_name(node, "body", 4));
+					m_finder.m_printedLine[nodeId(node)] = m_arithmeticFor;
 					flushHeredocs();
 					m_line += 1;
 				}
@@ -578,6 +580,7 @@ namespace
 			unsigned int m_line;
 			int m_connection;
 			int m_functionDef;
+			unsigned int m_arithmeticFor; // The line of the last for (( ... ))
 			std::vector<TSNode> m_deferred;
 		};
 
@@ -623,6 +626,15 @@ namespace
 			while (true)
 			{
 				TSNode node = ts_tree_cursor_current_node(&cursor);
+
+				if (is(node, "heredoc_redirect"))
+				{
+					for (TSNode child : children(node))
+					{
+						if (is(child, "heredoc_end"))
+							m_heredocs.push_back(std::make_pair(ts_node_start_byte(node), child));
+					}
+				}
 
 				if (descend && isOneOf(node, { "raw_string", "heredoc_body", "comment" }))
 				{
@@ -703,6 +715,80 @@ namespace
 			return (uint32_t) m_lineStarts[line - 1];
 		}
 
+		// The line bash is at after reading a word. It reads the next character
+		// to find the end, and before that, removes backslash-newlines.
+		unsigned int wordEndLine(TSNode word)
+		{
+			unsigned int line = endLine(word);
+
+			for (size_t i = ts_node_end_byte(word);
+					i + 1 < m_source.size() && m_source[i] == '\\' && m_source[i + 1] == '\n'; i += 2)
+				line++;
+
+			return line;
+		}
+
+		// The line bash is at after reading the newline at an offset: it then
+		// also reads the heredocs of that line
+		unsigned int lineAfterNewline(size_t newline)
+		{
+			unsigned int line = 0;
+
+			for (const std::pair<uint32_t, TSNode> &heredoc : m_heredocs)
+			{
+				if (heredoc.first < newline && ts_node_start_byte(heredoc.second) > newline)
+					line = std::max(line, startLine(heredoc.second));
+			}
+
+			return line;
+		}
+
+		// The line of a for (( ... )). Bash keeps the line of the last one it
+		// has read in a global variable, and only uses it after reading the
+		// loop body. So with nested loops, it's the line of the last one.
+		unsigned int arithmeticForLine(TSNode node)
+		{
+			unsigned int line = startLine(node);
+
+			for (TSNode child : children(node))
+			{
+				// Not (yet) parsed when bash reads the loop
+				if (isOneOf(child, { "process_substitution", "heredoc_body" }) ||
+						(is(child, "command_substitution") && (m_bashVersion < 502 || is(ts_node_child(child, 0), "`"))))
+					continue;
+				// Children are in source order, so the last one wins
+				unsigned int nested = lastArithmeticFor(child);
+				if (nested)
+					line = nested;
+			}
+
+			return line;
+		}
+
+		unsigned int lastArithmeticFor(TSNode node)
+		{
+			DepthGuard guard(*this);
+			unsigned int line = 0;
+
+			if (m_tooDeep)
+				return 0;
+			if (is(node, "c_style_for_statement"))
+				return arithmeticForLine(node);
+
+			for (TSNode child : children(node))
+			{
+				// Not (yet) parsed when bash reads the loop
+				if (isOneOf(child, { "process_substitution", "heredoc_body" }) ||
+						(is(child, "command_substitution") && (m_bashVersion < 502 || is(ts_node_child(child, 0), "`"))))
+					continue;
+				unsigned int nested = lastArithmeticFor(child);
+				if (nested)
+					line = nested;
+			}
+
+			return line;
+		}
+
 		// The line where the word of a command, starting at byte offset, ends
 		unsigned int wordEndLine(TSNode command, uint32_t offset, unsigned int line)
 		{
@@ -713,7 +799,7 @@ namespace
 				TSNode child = ts_node_child(command, i);
 
 				if (ts_node_start_byte(child) == offset)
-					return endLine(child);
+					return wordEndLine(child);
 				if (ts_node_start_byte(child) > offset)
 					break;
 			}
@@ -730,7 +816,7 @@ namespace
 
 			// Bash 5.3 records the line when it has read the word itself
 			if (m_bashVersion >= 503)
-				return line;
+				return wordEndLine(word);
 
 			while (i < m_source.size())
 			{
@@ -751,7 +837,10 @@ namespace
 				}
 			}
 
-			if (i >= m_source.size() || strchr("\n#;&|)<>`", m_source[i]))
+			// With a newline, bash also reads the heredocs of the line
+			if (i < m_source.size() && (m_source[i] == '\n' || m_source[i] == '#'))
+				return std::max(line, lineAfterNewline(m_source.find('\n', i)));
+			if (i >= m_source.size() || strchr(";&|)<>`", m_source[i]))
 				return line;
 
 			return wordEndLine(command, (uint32_t) i, line);
@@ -766,24 +855,26 @@ namespace
 			TSNode first = ts_node_child(node, 0);
 
 			if (is(node, "variable_assignment"))
-				return endLine(node);
+				return wordEndLine(node);
 			if (is(node, "variable_assignments"))
-				return endLine(first);
+				return wordEndLine(first);
 			if (is(node, "command"))
 			{
-				if (isOneOf(first, { "variable_assignment", "variable_assignments" }))
-					return endLine(first);
+				if (isOneOf(first, { "variable_assignment", "variable_assignments", "file_redirect" }))
+					return wordEndLine(first);
 				return lineAfterLookahead(node, first);
 			}
 			if (is(node, "test_command"))
 			{
 				if (is(first, "[["))
-					return endLine(node);
+					return wordEndLine(node);
 				return lineAfterLookahead(node, first);
 			}
 			if (is(node, "compound_statement")) // (( ... ))
 				return endLine(node);
 			if (is(node, "c_style_for_statement"))
+				return arithmeticForLine(node);
+			if (m_bashVersion >= 503 && isOneOf(node, { "for_statement", "case_statement" }) && !is(first, "case"))
 				return startLine(node);
 
 			// declaration_command, unset_command, for_statement, case_statement:
@@ -1197,6 +1288,7 @@ namespace
 		TSNode m_root;
 		std::vector<size_t> m_lineStarts;
 		std::vector<uint32_t> m_continuations;
+		std::vector<std::pair<uint32_t, TSNode>> m_heredocs; // Operator offset, closing delimiter
 		std::set<unsigned int> m_lines;
 		unsigned int m_depth;
 		bool m_tooDeep;

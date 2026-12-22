@@ -147,3 +147,8 @@ class bash_syntax_substitutions(BashSyntaxBase):
 class bash_syntax_corner_cases(BashSyntaxBase):
     def runTest(self):
         self.checkScript("corner-cases.sh")
+
+
+class bash_syntax_more_corner_cases(BashSyntaxBase):
+    def runTest(self):
+        self.checkScript("more-corner-cases.sh")

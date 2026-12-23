@@ -17,7 +17,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 mkdir -p "$1"
 out=$(cd "$1" && pwd)
-mvdan=${2:-origin/claude/bash-parser-mvdan-sh}
+mvdan=${2:-origin/bash-parser-mvdan-sh}
 work="$out/work"
 rm -rf "$work"
 mkdir -p "$work"

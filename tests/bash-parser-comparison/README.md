@@ -3,7 +3,7 @@
 There are two alternatives for kcov's line-based bash parser: one based on
 [tree-sitter-bash](https://github.com/tree-sitter/tree-sitter-bash) (this
 branch), and one based on [mvdan.cc/sh](https://github.com/mvdan/sh) (branch
-`claude/bash-parser-mvdan-sh`). These tools compare both with bash itself.
+`bash-parser-mvdan-sh`). These tools compare both with bash itself.
 
 ## Setup
 
@@ -13,7 +13,7 @@ branch), and one based on [mvdan.cc/sh](https://github.com/mvdan/sh) (branch
 
 This builds both parsers and a patched bash. It needs what's needed to build
 kcov and bash, Go, and network access. By default, the mvdan.cc/sh based parser
-is taken from `origin/claude/bash-parser-mvdan-sh`; pass another revision, or a
+is taken from `origin/bash-parser-mvdan-sh`; pass another revision, or a
 directory with its source, as the second argument.
 
 ## Tools

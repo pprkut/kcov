@@ -15,7 +15,7 @@ import os
 import subprocess
 import tempfile
 
-PARSERS = ("mvdan", "tree-sitter")
+PARSERS = ("mvdan", "tree-sitter", "legacy")
 
 
 def reported_lines(bash, path):

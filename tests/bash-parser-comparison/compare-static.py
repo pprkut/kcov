@@ -5,7 +5,8 @@ Usage: compare-static.py [--json <file>] <setup.sh output directory> <directory>
 
 Nothing is executed: a patched bash prints the lines it assigns to the commands
 when it only parses the scripts (bash -n). As it doesn't look into $(...) then,
-the commands in these are left out. compare-trace.py includes them.
+the commands in these are left out. compare-trace.py includes them. "legacy" is
+the line-based parser of kcov.
 
 "lost" are lines of commands a parser doesn't know, for which coverage is lost.
 "false" are lines it takes as commands, but bash doesn't, which would always be
@@ -20,7 +21,7 @@ import json
 import os
 import subprocess
 
-PARSERS = ("mvdan", "tree-sitter")
+PARSERS = ("mvdan", "tree-sitter", "legacy")
 SHELLS = (b"sh", b"bash", b"dash", b"ksh")
 EXTENSIONS = (".sh", ".bash", ".SlackBuild", ".tests", ".sub")
 
@@ -75,7 +76,12 @@ def compare(tools, path):
     expected = run([f"{tools}/bash-lines", "-O", "extglob", "-n", path])
     if expected is None:
         return path, None, {}
-    return path, expected, {p: run([f"{tools}/{p}-no-substitutions", "502", path]) for p in PARSERS}
+    found = {p: run([f"{tools}/{p}-no-substitutions", "502", path]) for p in PARSERS if p != "legacy"}
+    found["legacy"] = run([f"{tools}/legacy", "502", path])
+    # It doesn't know what a substitution is, so ignore the lines with commands in these
+    if found["legacy"] is not None:
+        found["legacy"] -= (run([f"{tools}/mvdan", "502", path]) or set()) - expected
+    return path, expected, found
 
 
 def main():

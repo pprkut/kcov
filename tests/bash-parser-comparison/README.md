@@ -3,7 +3,8 @@
 There are two alternatives for kcov's line-based bash parser: one based on
 [tree-sitter-bash](https://github.com/tree-sitter/tree-sitter-bash) (this
 branch), and one based on [mvdan.cc/sh](https://github.com/mvdan/sh) (branch
-`bash-parser-mvdan-sh`). These tools compare both with bash itself.
+`bash-parser-mvdan-sh`). These tools compare both, and the line-based parser
+("legacy"), with bash itself.
 
 ## Setup
 
@@ -11,7 +12,7 @@ branch), and one based on [mvdan.cc/sh](https://github.com/mvdan/sh) (branch
 ./setup.sh /path/to/tools
 ```
 
-This builds both parsers and a patched bash. It needs what's needed to build
+This builds the parsers and a patched bash. It needs what's needed to build
 kcov and bash, Go, and network access. By default, the mvdan.cc/sh based parser
 is taken from `origin/bash-parser-mvdan-sh`; pass another revision, or a
 directory with its source, as the second argument. If ftp.gnu.org can't be
@@ -23,7 +24,9 @@ reached, set `BASH_TARBALL` to a copy of the source of bash 5.2.37.
   some directories without executing them. For that, bash is patched to print
   the lines it assigns to commands with `bash -n`. As bash doesn't look into
   `$(...)` then, the commands in these are left out. So are commands with only
-  redirections, which aren't in an xtrace.
+  redirections, which aren't in an xtrace. The line-based parser can't leave out
+  the commands in `$(...)`, so the lines the mvdan.cc/sh based one finds only in
+  these are ignored for it.
 * `compare-trace.py /path/to/tools <script>...` **executes** scripts, and compares
   with the lines bash reports. It includes `$(...)`, and works with any bash
   since 4.2 (`--bash`), as the lines differ between versions.
@@ -40,16 +43,23 @@ doesn't know, "false" ones have none according to bash.
 |---|---|---|---|---|---|
 | 1: 15383 | 709569 | mvdan.cc/sh | 0 | 0 | 0 |
 | | | tree-sitter | 648 | 6237 | 652 |
+| | | legacy | 9165 | 47957 | 28184 |
 | 2: 9229 | 307347 | mvdan.cc/sh | 7 | 7 | 14 |
 | | | tree-sitter | 182 | 9796 | 476 |
+| | | legacy | 2258 | 13262 | 11511 |
 | 3: 7398 | 356517 | mvdan.cc/sh | 1 | 0 | 1 |
 | | | tree-sitter | 260 | 11696 | 131 |
+| | | legacy | 1727 | 37710 | 11365 |
 | 4: 3900 | 136613 | mvdan.cc/sh | 0 | 0 | 0 |
 | | | tree-sitter | 51 | 4971 | 695 |
+| | | legacy | 745 | 14980 | 2861 |
 
 Most problems found with the first three sets were fixed before getting these
 numbers. The fourth set wasn't used before, so it's the best indication of how the
 parsers do with other scripts.
+
+For the line-based parser, 31% of the lost lines are in three generated `configure`
+scripts (of cpython, postgres and vim).
 
 The scripts are from (the latest revisions at that time of) these repositories
 on GitHub:

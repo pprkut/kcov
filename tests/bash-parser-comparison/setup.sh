@@ -70,6 +70,20 @@ awk '
 ' "$root/src/engines/bash-syntax-parser.cc" > "$work/no-substitutions.cc"
 build_tree_sitter "$out/tree-sitter-no-substitutions" "$work/no-substitutions.cc"
 
+echo "== line-based parser"
+# The code between two lines (without the last one), which must be there
+extract() {
+  awk -v from="$2" -v to="$3" '
+    index($0, from) == 1 { found = 1 }
+    found && index($0, to) == 1 { done = 1; exit }
+    found { print }
+    END { exit !done }
+  ' "$1" || { echo "$1 changed, please adjust $0: $2" >&2; exit 1; }
+}
+extract "$root/src/engines/bash-engine.cc" $'\tsize_t findHeredocStart(' $'\tpid_t m_child;' > "$work/legacy-parser.inc"
+extract "$root/src/utils.cc" 'std::string trim_string(' '// Cache for ::realpath' > "$work/trim-string.inc"
+"${CXX:-c++}" -std=c++17 -O2 -I"$work" -I"$root/src/include" -o "$out/legacy" "$here/legacy-lines.cc"
+
 echo "== mvdan.cc/sh based parser"
 if [ -d "$mvdan" ]; then
   cp -r "$mvdan" "$work/mvdan"

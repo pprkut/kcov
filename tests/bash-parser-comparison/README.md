@@ -14,14 +14,16 @@ branch), and one based on [mvdan.cc/sh](https://github.com/mvdan/sh) (branch
 This builds both parsers and a patched bash. It needs what's needed to build
 kcov and bash, Go, and network access. By default, the mvdan.cc/sh based parser
 is taken from `origin/bash-parser-mvdan-sh`; pass another revision, or a
-directory with its source, as the second argument.
+directory with its source, as the second argument. If ftp.gnu.org can't be
+reached, set `BASH_TARBALL` to a copy of the source of bash 5.2.37.
 
 ## Tools
 
 * `compare-static.py /path/to/tools <directory>...` checks all shell scripts in
   some directories without executing them. For that, bash is patched to print
   the lines it assigns to commands with `bash -n`. As bash doesn't look into
-  `$(...)` then, the commands in these are left out.
+  `$(...)` then, the commands in these are left out. So are commands with only
+  redirections, which aren't in an xtrace.
 * `compare-trace.py /path/to/tools <script>...` **executes** scripts, and compares
   with the lines bash reports. It includes `$(...)`, and works with any bash
   since 4.2 (`--bash`), as the lines differ between versions.
@@ -30,22 +32,24 @@ directory with its source, as the second argument.
 
 ## Results
 
-From December 2026, with tree-sitter-bash 0.25.1 and mvdan.cc/sh 3.15.0. "Lost"
-lines have commands the parser doesn't know, "false" ones have none according to
-bash.
+From 30 December 2026, with tree-sitter-bash 0.25.1, mvdan.cc/sh 3.15.0, and the
+branch based on the latter at b0c4c73. "Lost" lines have commands the parser
+doesn't know, "false" ones have none according to bash.
 
 | Scripts | Lines | | Wrong files | Lost lines | False lines |
 |---|---|---|---|---|---|
-| 1: 15168 | 698930 | mvdan.cc/sh | 0 | 0 | 0 |
-| | | tree-sitter | 671 | 6127 | 644 |
-| 2: 9227 | 307262 | mvdan.cc/sh | 6 | 7 | 10 |
-| | | tree-sitter | 190 | 9838 | 461 |
-| 3: 7298 | 351975 | mvdan.cc/sh | 3 | 3 | 7 |
-| | | tree-sitter | 263 | 11658 | 133 |
+| 1: 15383 | 709569 | mvdan.cc/sh | 0 | 0 | 0 |
+| | | tree-sitter | 648 | 6237 | 652 |
+| 2: 9229 | 307347 | mvdan.cc/sh | 7 | 7 | 14 |
+| | | tree-sitter | 182 | 9796 | 476 |
+| 3: 7398 | 356517 | mvdan.cc/sh | 1 | 0 | 1 |
+| | | tree-sitter | 260 | 11696 | 131 |
+| 4: 3900 | 136613 | mvdan.cc/sh | 0 | 0 | 0 |
+| | | tree-sitter | 51 | 4971 | 695 |
 
-Problems found with the first two sets were fixed before getting these numbers.
-The third set wasn't used before, so it's the best indication of how the parsers
-do with other scripts. (With the fixes for it, mvdan.cc/sh has 1 false line.)
+Most problems found with the first three sets were fixed before getting these
+numbers. The fourth set wasn't used before, so it's the best indication of how the
+parsers do with other scripts.
 
 The scripts are from (the latest revisions at that time of) these repositories
 on GitHub:
@@ -71,6 +75,13 @@ on GitHub:
    grpc/grpc, CISOfy/lynis, tj/n, nodejs/node-gyp, openwrt/openwrt,
    postgres/postgres, rear/rear, sbopkg/sbopkg, spack/spack, apache/spark,
    systemd/systemd, void-linux/void-packages, webinstall/webi-installers
+4. Homebrew/brew, Kitware/CMake, alpinelinux/aports, archlinux/archiso,
+   canonical/snapd, coreos/coreos-assembler, curl/curl, dotnet/runtime,
+   etcd-io/etcd, flatpak/flatpak, fwupd/fwupd, golang/go, hashicorp/consul,
+   helm/helm, istio/istio, jitsi/docker-jitsi-meet, kubernetes/minikube,
+   mviereck/x11docker, nextcloud/docker, nix-community/home-manager,
+   opencv/opencv, openssl/openssl, openstack/devstack, rust-lang/rust, tmux/tmux,
+   vim/vim
 
 The errors of the tree-sitter parser are mostly not the constructs which can't be
 parsed, but the commands after them: to recover, tree-sitter often takes these as

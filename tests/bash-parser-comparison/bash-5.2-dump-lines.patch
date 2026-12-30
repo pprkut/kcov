@@ -1,6 +1,6 @@
 --- a/eval.c
 +++ b/eval.c
-@@ -51,6 +51,31 @@
+@@ -51,6 +51,32 @@
  static void send_pwd_to_eterm PARAMS((void));
  static sighandler alrm_catcher PARAMS((int));
  
@@ -12,7 +12,8 @@
 +#define KP(l) fprintf (stdout, "%d\n", (l))
 +  switch (c->type)
 +    {
-+    case cm_simple: KP (c->value.Simple->line); break;
++    /* Commands with only redirections are not in an xtrace */
++    case cm_simple: if (c->value.Simple->words) KP (c->value.Simple->line); break;
 +    case cm_for: KP (c->value.For->line); kcov_dump (c->value.For->action); break;
 +    case cm_arith_for: KP (c->value.ArithFor->line); kcov_dump (c->value.ArithFor->action); break;
 +    case cm_select: KP (c->value.Select->line); kcov_dump (c->value.Select->action); break;
@@ -32,7 +33,7 @@
  /* Read and execute commands until EOF is reached.  This assumes that
     the input source has already been initialized. */
  int
-@@ -141,6 +166,7 @@
+@@ -141,6 +167,7 @@
  	  if (interactive_shell == 0 && read_but_dont_execute)
  	    {
  	      set_exit_status (last_command_exit_value);

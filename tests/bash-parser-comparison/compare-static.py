@@ -9,7 +9,7 @@ the commands in these are left out. compare-trace.py includes them.
 
 "lost" are lines of commands a parser doesn't know, for which coverage is lost.
 "false" are lines it takes as commands, but bash doesn't, which would always be
-reported as uncovered.
+reported as uncovered. "failed" are scripts a parser exited with an error for.
 """
 
 import argparse

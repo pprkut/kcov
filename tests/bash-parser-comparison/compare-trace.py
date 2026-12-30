@@ -6,7 +6,8 @@ Usage: compare-trace.py [--bash <bash>] <setup.sh output directory> <script>...
 This EXECUTES the scripts, so only use it with ones you trust. It works with
 any bash since 4.2, and includes the commands in $(...). Lines which are not
 executed are listed as "false", so use scripts which execute all commands, like
-the ones in tests/bash/syntax.
+the ones in tests/bash/syntax (the branch with the mvdan.cc/sh based parser has
+more of them).
 """
 
 import argparse
